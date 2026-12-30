@@ -9,9 +9,14 @@ A sweet combination of Zustand and Valtio
 
 ## Install
 
-```bash
-npm install zustand zustand-valtio valtio
-```
+The version to install depends on your version of Valtio:
+
+| Valtio   | zustand-valtio | Install                                           |
+| -------- | -------------- | ------------------------------------------------- |
+| v3       | 0.5            | `npm install zustand zustand-valtio valtio`       |
+| v2 or v1 | 0.4            | `npm install zustand zustand-valtio@0.4 valtio@2` |
+
+This README is for 0.5, which is ESM only as Valtio v3 is. For 0.4, see [its README](https://github.com/zustandjs/zustand-valtio/blob/v0.4.1/README.md). To move from 0.4 to 0.5, see the [release notes](https://github.com/zustandjs/zustand-valtio/releases/tag/v0.5.0).
 
 ## Usage
 
@@ -43,6 +48,76 @@ const Counter = () => {
   );
 };
 ```
+
+## Notes
+
+### Several changes at once
+
+A method updates the store once, when it returns. For several changes outside a method, or after an `await` in an async method, use `batch` from Valtio:
+
+```js
+import { batch } from 'valtio';
+
+batch(() => {
+  const state = useCounterState.getProxyState();
+  state.count++;
+  state.text = 'Hello';
+});
+```
+
+The listeners of the store run after that, but `getState()` always gives the current state.
+
+### Getters
+
+A getter runs each time it's read. If it creates an array or an object, select it with `useShallow`. Otherwise, React throws "Maximum update depth exceeded".
+
+```jsx
+import { create } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
+import { withProxy } from 'zustand-valtio';
+
+const useTodoState = create(
+  withProxy({
+    todos: [{ id: 1, done: false }],
+    get remaining() {
+      return this.todos.filter((todo) => !todo.done);
+    },
+  }),
+);
+
+const Remaining = () => {
+  const remaining = useTodoState(useShallow((state) => state.remaining));
+  return <div>{remaining.length}</div>;
+};
+```
+
+- `useShallow` compares only the items, so it doesn't help if the getter creates those too, as `map` can. Then select `todos`, and compute the result in the component with `useMemo`.
+- A getter should read the state through `this`, and not call a method of the state. A method works on the proxy, so the getter would get the current state even for an old one.
+- Don't use `setState` for a property that has a getter, even if it has a setter too, since it doesn't reach the proxy. Write to `getProxyState()` instead.
+
+### Objects from the state
+
+The state that `useTodoState` and `getState()` return is a Valtio snapshot, which is read-only, also a `proxyMap` or a `proxySet` in it. Assigning an object of it to the proxy throws an error. Find the object in the proxy, or copy it:
+
+```js
+import { deepClone } from 'valtio/utils';
+
+const useTodoState = create(
+  withProxy({
+    todos: [{ id: 1, done: false }],
+    selected: null,
+    // `todo` comes from the state
+    select(todo) {
+      this.selected = this.todos.find(({ id }) => id === todo.id);
+    },
+    selectCopy(todo) {
+      this.selected = deepClone(todo);
+    },
+  }),
+);
+```
+
+`setState` copies such objects itself, but not a `proxyMap` or a `proxySet`. As it makes a copy, two stores that keep setting each other's object if it isn't the same one never stop. Compare the contents instead.
 
 ## But, why?
 
