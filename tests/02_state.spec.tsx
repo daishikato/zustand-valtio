@@ -244,7 +244,7 @@ describe('setState', () => {
     expect(store.getProxyState()).toEqual({ count: 1, double: 2 });
   });
 
-  it('should not set a property that has an inherited getter', () => {
+  it('should keep an inherited getter', () => {
     class Counter {
       count = 1;
       get double() {
@@ -253,6 +253,8 @@ describe('setState', () => {
     }
     const store = createStore(withProxy(new Counter()));
     store.setState({ double: 10 });
+    expect(store.getState().double).toBe(2);
+    store.setState({ count: 1 });
     expect(store.getState().double).toBe(2);
   });
 
@@ -616,33 +618,58 @@ describe('React', () => {
 });
 
 describe('memory', () => {
-  const createUnusedStore = (sharedObject: { count: number }) => {
-    const store = createStore(withProxy({ sharedObject }));
+  // One collection isn't guaranteed to reclaim an object.
+  const collectUntil = async (isDone: () => boolean) => {
+    for (let i = 0; i < 10 && !isDone(); i++) {
+      await new Promise((resolve) => setTimeout(resolve));
+      gc();
+    }
+  };
+
+  const createUnusedStore = () => {
+    const store = createStore(
+      withProxy({
+        nested: {
+          count: 0,
+          inc() {
+            this.count++;
+          },
+        },
+      }),
+    );
     const unsubscribe = subscribe(store.getProxyState(), () => {});
-    store.getProxyState().sharedObject.count++;
+    store.getState().nested.inc();
     unsubscribe();
     return new WeakRef(store.getProxyState());
   };
 
   it('should not keep an unused store', async () => {
-    const sharedObject = {
-      count: 0,
-      inc() {
-        this.count++;
-      },
+    const ref = createUnusedStore();
+    await collectUntil(() => !ref.deref());
+    expect(ref.deref()).toBe(undefined);
+  });
+
+  it('should keep a store while one of its methods is in use', async () => {
+    const listener = vi.fn();
+    const createInc = () => {
+      const store = createStore(
+        withProxy({
+          nested: {
+            count: 0,
+            inc() {
+              this.count++;
+            },
+          },
+        }),
+      );
+      store.subscribe(listener);
+      return store.getState().nested.inc;
     };
-    const refs = [
-      createUnusedStore(sharedObject),
-      createUnusedStore(sharedObject),
-    ];
-    const getStores = () => refs.flatMap((ref) => ref.deref() ?? []);
-    // One collection isn't guaranteed to reclaim an object.
-    for (let i = 0; i < 10 && getStores().length; i++) {
-      await new Promise((resolve) => setTimeout(resolve));
-      gc();
-    }
-    expect(getStores()).toEqual([]);
-    // Used here, so that it's still in memory above.
-    expect(sharedObject.count).toBe(2);
+    const inc = createInc();
+    // It is collected with a store that nothing refers to.
+    const ref = createUnusedStore();
+    await collectUntil(() => !ref.deref());
+    inc();
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 });

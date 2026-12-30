@@ -66,21 +66,22 @@ const patchObjectMethods = (proxyObject: object) => {
 // Valtio holds a proxy in memory while it has a listener. A store never removes
 // its own, which is the first one, so it is kept here instead.
 const storeEnhancer: Enhancer = (blocks) => {
-  let hasStoreListener = false;
-  // Weak, because an object of the state can live longer than the store.
-  const storeListeners = new WeakMap<ProxyState, () => void>();
+  let storeState: ProxyState | undefined;
+  let storeListener: () => void;
   return {
     ...blocks,
     addListener: (buildingBlocks, state, listener, keys) => {
-      if (hasStoreListener) {
+      if (storeState) {
         return blocks.addListener(buildingBlocks, state, listener, keys);
       }
-      hasStoreListener = true;
-      storeListeners.set(state, listener);
+      storeState = state;
+      storeListener = listener;
       return () => {};
     },
     visit: (buildingBlocks, state, version) => {
-      storeListeners.get(state)?.();
+      if (state === storeState) {
+        storeListener();
+      }
       return blocks.visit(buildingBlocks, state, version);
     },
   };
@@ -90,7 +91,8 @@ const isShallowEqual = <T>(a: T, b: T) => {
   const keys = Object.keys(a as object) as (keyof T)[];
   return (
     a === b ||
-    (keys.length === Object.keys(b as object).length &&
+    (Object.getPrototypeOf(a) === Object.getPrototypeOf(b) &&
+      keys.length === Object.keys(b as object).length &&
       keys.every((key) => Object.is(a[key], b[key])))
   );
 };

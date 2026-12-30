@@ -126,12 +126,12 @@ A method isn't bound to the proxy if it's from a class or a `ref` object, or if 
 
 - `getState()` never has the same object that you set. So a listener that sets an object again if it isn't the same one causes an endless loop, and so do two stores that set each other's object like that. Compare the contents instead.
 - The methods of a copied object still work on the original one. Change a list of objects that have methods in the proxy instead.
-- It throws an error for an earlier `proxyMap` or `proxySet`. So if one has changed, `setState(getInitialState(), true)` throws too. Reset it in a method, for example with `clear()`.
+- It can't copy a `proxyMap` or a `proxySet` of the state, and throws an error. So `setState(getInitialState(), true)` throws after one has changed, and so does filtering a list if its objects have one. Do that in the proxy instead, in a method.
 - It skips what is read-only, such as the properties of a frozen object that is in the state.
 
 ### One object for each store
 
-If you create a store per request or per component, create its object there too. Stores of the same object, or of an object that already has a proxy, share their state, and Valtio keeps them in memory. Any other store is freed when nothing refers to it, and then its listeners stop too.
+If you create a store per request or per component, create its object there too. Stores of the same object, or of an object that already has a proxy, share their state, and Valtio keeps them in memory. Any other store is freed, with its listeners, when nothing refers to it or to an object or a method of its proxy.
 
 ## But, why?
 
