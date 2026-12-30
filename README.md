@@ -67,6 +67,8 @@ batch(() => {
 
 The listeners of the store run after that, but `getState()` always gives the current state.
 
+With the `persist` middleware, don't call `rehydrate()` in a method, a `batch` or a listener. It starts from the state that the listeners have got, so it undoes the changes since then.
+
 ### Getters
 
 A getter runs each time it's read. If it creates an array or an object, select it with `useShallow`. Otherwise, React throws "Maximum update depth exceeded".
@@ -117,13 +119,17 @@ const useTodoState = create(
 );
 ```
 
-`setState` copies such objects itself. As a copy is never the same object, two stores that keep setting each other's object if it isn't the same one never stop. Compare the contents instead.
+A method of a class, or of an object that was added later, isn't bound to the proxy. If it writes, call it on the object in the proxy.
 
-`setState` can't restore an earlier `proxyMap` or `proxySet`, and throws an error. So if one has changed, `setState(getInitialState(), true)` throws too. Reset it in a method, for example with `clear()`.
+`setState` copies the plain objects and arrays that it gets:
+
+- `getState()` never has the same one that you set. So a listener that sets an object again if it isn't the same never stops, and neither do two stores that set each other's object like that. Compare the contents instead.
+- It throws an error for an earlier `proxyMap` or `proxySet`. So if one has changed, `setState(getInitialState(), true)` throws too. Reset it in a method, for example with `clear()`.
+- It skips what is read-only, such as the properties of a frozen object that is in the state.
 
 ### One object for each store
 
-If you create a store per request or per component, create its object there too. Stores of the same object, or of an object that already has a proxy, share their state, and Valtio keeps them in memory.
+If you create a store per request or per component, create its object there too. Stores of the same object, or of an object that already has a proxy, share their state, and Valtio keeps them in memory. Any other store is freed when nothing refers to it, and then its listeners stop too.
 
 ## But, why?
 

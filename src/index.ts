@@ -63,7 +63,7 @@ const patchObjectMethods = <T extends object>(
 };
 
 // Valtio holds a proxy in memory while it has a listener. A store never removes
-// its own, so the first listener of a proxy is kept here instead.
+// its own, which is the first one, so it is kept here instead.
 const storeEnhancer: Enhancer = (blocks) => {
   let storeState: ProxyState | undefined;
   let storeListener: () => void;
@@ -75,7 +75,6 @@ const storeEnhancer: Enhancer = (blocks) => {
       }
       storeState = state;
       storeListener = listener;
-      buildingBlocks.ensureVersion(buildingBlocks, state);
       return () => {};
     },
     visit: (buildingBlocks, state, version) => {
@@ -87,12 +86,14 @@ const storeEnhancer: Enhancer = (blocks) => {
   };
 };
 
-const getChanges = <T>(state: T, prevState: T) =>
-  Object.fromEntries(
-    Object.entries(state as object).filter(
-      ([key, value]) => !Object.is(value, prevState[key as keyof T]),
-    ),
+const isShallowEqual = <T>(a: T, b: T) => {
+  const keys = Object.keys(a as object) as (keyof T)[];
+  return (
+    a === b ||
+    (keys.length === Object.keys(b as object).length &&
+      keys.every((key) => Object.is(a[key], b[key])))
   );
+};
 
 const withProxyImpl: WithProxyImpl = (initialObject) => (set, get, api) => {
   const proxyState = proxy(initialObject, {
@@ -104,10 +105,10 @@ const withProxyImpl: WithProxyImpl = (initialObject) => (set, get, api) => {
     });
   });
   type State = Snapshot<typeof proxyState>;
-  let latestState = snapshot(proxyState) as State;
+  let latestState = snapshot(proxyState);
   let updating = 0;
   const updateState = () => {
-    latestState = snapshot(proxyState) as State;
+    latestState = snapshot(proxyState);
     ++updating;
     try {
       set(latestState, true);
@@ -118,15 +119,14 @@ const withProxyImpl: WithProxyImpl = (initialObject) => (set, get, api) => {
   // In a method, a batch or a callback, the proxy is ahead of the store.
   const isAhead = () => snapshot(proxyState) !== latestState;
   const catchUp = () => {
-    if (isAhead()) {
+    while (isAhead()) {
       updateState();
     }
   };
   const store = api as StoreApi<State> & StoreWithProxy<typeof proxyState>;
   store.getProxyState = () => proxyState;
   const { getState, setState } = store;
-  store.getState = () =>
-    isAhead() ? (snapshot(proxyState) as State) : getState();
+  store.getState = () => (isAhead() ? snapshot(proxyState) : getState());
   store.setState = (...args: unknown[]) => {
     catchUp();
     const prevUpdating = updating;
@@ -135,21 +135,21 @@ const withProxyImpl: WithProxyImpl = (initialObject) => (set, get, api) => {
       return (setState as (...args: unknown[]) => void)(...args);
     } finally {
       updating = prevUpdating;
-      // The proxy may not have taken all of it, and the store follows the proxy.
-      if (getState() !== latestState) {
-        updateState();
-      }
     }
   };
   subscribe(proxyState, catchUp);
-  store.subscribe((state, prevState) => {
-    if (!updating) {
-      // A middleware starts from the store, which lacks the last writes then.
-      const nextState = isAhead()
-        ? Object.assign({}, snapshot(proxyState), getChanges(state, prevState))
-        : state;
+  store.subscribe((nextState) => {
+    if (updating) {
+      return;
+    }
+    try {
       // In a batch, so that an error of a listener is thrown from `setState`.
-      batch(() => applyChanges(proxyState, nextState as typeof proxyState));
+      batch(() => applyChanges(proxyState, nextState));
+    } finally {
+      // The proxy may have refused a part of it, and the store follows the proxy.
+      if (!isShallowEqual(getState(), snapshot(proxyState))) {
+        updateState();
+      }
     }
   });
   return latestState;
@@ -159,8 +159,8 @@ const withProxyImpl: WithProxyImpl = (initialObject) => (set, get, api) => {
  * Creates the state of a store from an object that you can mutate. The state is
  * a read-only snapshot of a Valtio proxy, which `getProxyState()` returns.
  *
- * A method of the object works on the proxy, also if it is called without
- * `this`. The store is updated when the method returns.
+ * The methods that the object and its nested objects have are bound to the
+ * proxy, except those of a class.
  *
  * @example
  * import { create } from 'zustand';

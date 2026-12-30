@@ -219,7 +219,10 @@ describe('setState', () => {
         },
       }),
     );
+    const listener = vi.fn();
+    store.subscribe(({ double }) => listener(double));
     store.setState({ double: 10 });
+    expect(listener).not.toHaveBeenCalledWith(10);
     expect(store.getState()).toEqual({ count: 1, double: 2 });
     expect(store.getProxyState()).toEqual({ count: 1, double: 2 });
     store.setState({ count: 2 } as { count: number; double: number }, true);
@@ -256,6 +259,14 @@ describe('setState', () => {
     store.setState([4], true);
     expect(store.getState()).toEqual([4]);
     expect(store.getProxyState()).toEqual([4]);
+  });
+
+  it('should notify once if nothing changes', () => {
+    const store = createStore(withProxy({ count: 0 }));
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.setState({ count: 0 });
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('should make persist write only for a change', () => {
@@ -364,6 +375,26 @@ describe('while the proxy is ahead of the store', () => {
     expect(store.getProxyState()).toEqual({ count: 1, double: 2 });
   });
 
+  it('should keep the write of a listener that setState calls first', () => {
+    const store = createStore(
+      withProxy({
+        count: 0,
+        seen: 0,
+        note: '',
+        inc() {
+          this.count++;
+          store.setState({ note: 'inc' });
+        },
+      }),
+    );
+    const unsubscribe = store.subscribe(({ count }) => {
+      unsubscribe();
+      store.getProxyState().seen = count;
+    });
+    store.getState().inc();
+    expect(store.getState()).toMatchObject({ count: 1, seen: 1, note: 'inc' });
+  });
+
   it('should keep the writes to another store in a listener', () => {
     const user = createStore(withProxy({ name: 'a' }));
     const cart = createStore(
@@ -386,32 +417,40 @@ describe('while the proxy is ahead of the store', () => {
 });
 
 describe('persist.rehydrate', () => {
-  const createPersistedStore = () =>
-    createStore(
-      persist(withProxy({ a: 0, b: 0 }), {
-        name: 'store',
-        storage: {
-          getItem: () => ({ state: { b: 1 } }),
-          setItem: () => {},
-          removeItem: () => {},
+  it('should not restore a property that has a getter', () => {
+    const store = createStore(
+      persist(
+        withProxy({
+          count: 1,
+          get text() {
+            return `new ${this.count}`;
+          },
+        }),
+        {
+          name: 'store',
+          storage: {
+            getItem: () => ({ state: { count: 1, text: 'old 1' } }),
+            setItem: () => {},
+            removeItem: () => {},
+          },
         },
-        partialize: ({ b }) => ({ b }),
-        skipHydration: true,
-      }),
+      ),
     );
-
-  it('should keep the writes that the store does not have yet', () => {
-    const store = createPersistedStore();
-    batch(() => {
-      store.getProxyState().a = 1;
-      store.persist.rehydrate();
-    });
-    expect(store.getState()).toEqual({ a: 1, b: 1 });
-    expect(store.getProxyState()).toEqual({ a: 1, b: 1 });
+    expect(store.getState()).toEqual({ count: 1, text: 'new 1' });
   });
 
   it('should write to the proxy after a listener throws', () => {
-    const store = createPersistedStore();
+    const store = createStore(
+      persist(withProxy({ a: 0, b: 0 }), {
+        name: 'store',
+        storage: {
+          getItem: () => ({ state: { a: 1, b: 1 } }),
+          setItem: () => {},
+          removeItem: () => {},
+        },
+        skipHydration: true,
+      }),
+    );
     const unsubscribe = store.subscribe(() => {
       throw new Error('failed');
     });
