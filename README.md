@@ -60,14 +60,14 @@ import { batch } from 'valtio';
 
 batch(() => {
   const state = useCounterState.getProxyState();
-  state.count++;
-  state.text = 'Hello';
+  state.count = 10;
+  state.inc();
 });
 ```
 
 The listeners of the store run after that, but `getState()` always gives the current state.
 
-With the `persist` middleware, don't call `rehydrate()` in a method, a `batch` or a listener. It starts from the state that the listeners have got, so it undoes the changes since then.
+With the `persist` middleware, don't call `rehydrate()` in a method, a `batch` or a listener, because changes can get lost. Call it after that.
 
 ### Getters
 
@@ -99,7 +99,7 @@ const Remaining = () => {
 
 ### Objects from the state
 
-The state that `useTodoState` and `getState()` return is a Valtio snapshot, which is read-only, also a `proxyMap` or a `proxySet` in it. Assigning an object of it to the proxy throws an error. Find the object in the proxy, or copy it:
+The state that `useTodoState` and `getState()` return is a Valtio snapshot, which is read-only, also a `proxyMap` or a `proxySet` in it. An object of it can't be assigned to the proxy. Assign its id, or a copy:
 
 ```js
 import { deepClone } from 'valtio/utils';
@@ -107,23 +107,25 @@ import { deepClone } from 'valtio/utils';
 const useTodoState = create(
   withProxy({
     todos: [{ id: 1, done: false }],
-    selected: null,
+    selectedId: null,
+    draft: null,
     // `todo` comes from the state
     select(todo) {
-      this.selected = this.todos.find(({ id }) => id === todo.id);
+      this.selectedId = todo.id;
     },
-    selectCopy(todo) {
-      this.selected = deepClone(todo);
+    edit(todo) {
+      this.draft = deepClone(todo);
     },
   }),
 );
 ```
 
-A method of a class, or of an object that was added later, isn't bound to the proxy. If it writes, call it on the object in the proxy.
+A method isn't bound to the proxy if it's from a class or a `ref` object, or if its object was added later. If it writes, call it on the object in the proxy.
 
-`setState` copies the plain objects and arrays that it gets:
+`setState` merges plain objects and arrays into those of the proxy, or copies them:
 
-- `getState()` never has the same one that you set. So a listener that sets an object again if it isn't the same never stops, and neither do two stores that set each other's object like that. Compare the contents instead.
+- `getState()` never has the same object that you set. So a listener that sets an object again if it isn't the same one causes an endless loop, and so do two stores that set each other's object like that. Compare the contents instead.
+- The methods of a copied object still work on the original one. Change a list of objects that have methods in the proxy instead.
 - It throws an error for an earlier `proxyMap` or `proxySet`. So if one has changed, `setState(getInitialState(), true)` throws too. Reset it in a method, for example with `clear()`.
 - It skips what is read-only, such as the properties of a frozen object that is in the state.
 

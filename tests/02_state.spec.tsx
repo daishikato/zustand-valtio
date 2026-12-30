@@ -6,7 +6,8 @@ import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { batch, proxy, subscribe } from 'valtio/vanilla';
 import { proxyMap, proxySet, subscribeKey } from 'valtio/vanilla/utils';
-import { create, createStore, type StateCreator } from 'zustand';
+import { create, createStore } from 'zustand';
+import type { StateCreator } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useShallow } from 'zustand/react/shallow';
 import { withProxy } from 'zustand-valtio';
@@ -110,6 +111,19 @@ describe('writes to the proxy', () => {
     const key = Object.freeze({ method() {} });
     const store = createStore(withProxy({ map: proxyMap([[key, 1]]) }));
     expect(store.getState().map.get(key)).toBe(1);
+  });
+
+  it('should not run getters at first', () => {
+    const store = createStore(
+      withProxy({
+        user: null as { name: string } | null,
+        get name() {
+          return this.user!.name;
+        },
+      }),
+    );
+    store.getProxyState().user = { name: 'a' };
+    expect(store.getState().name).toBe('a');
   });
 
   it('should bind the methods of the objects in a collection', () => {
@@ -225,9 +239,21 @@ describe('setState', () => {
     expect(listener).not.toHaveBeenCalledWith(10);
     expect(store.getState()).toEqual({ count: 1, double: 2 });
     expect(store.getProxyState()).toEqual({ count: 1, double: 2 });
-    store.setState({ count: 2 } as { count: number; double: number }, true);
-    expect(store.getState()).toEqual({ count: 2, double: 4 });
-    expect(store.getProxyState()).toEqual({ count: 2, double: 4 });
+    store.setState({ count: 1 } as { count: number; double: number }, true);
+    expect(store.getState()).toEqual({ count: 1, double: 2 });
+    expect(store.getProxyState()).toEqual({ count: 1, double: 2 });
+  });
+
+  it('should not set a property that has an inherited getter', () => {
+    class Counter {
+      count = 1;
+      get double() {
+        return this.count * 2;
+      }
+    }
+    const store = createStore(withProxy(new Counter()));
+    store.setState({ double: 10 });
+    expect(store.getState().double).toBe(2);
   });
 
   it('should change nothing for a state that the proxy cannot take', () => {
@@ -590,21 +616,33 @@ describe('React', () => {
 });
 
 describe('memory', () => {
-  const createUnusedStore = () => {
-    const store = createStore(withProxy({ nested: { count: 0 } }));
+  const createUnusedStore = (sharedObject: { count: number }) => {
+    const store = createStore(withProxy({ sharedObject }));
     const unsubscribe = subscribe(store.getProxyState(), () => {});
-    store.getProxyState().nested.count++;
+    store.getProxyState().sharedObject.count++;
     unsubscribe();
     return new WeakRef(store.getProxyState());
   };
 
   it('should not keep an unused store', async () => {
-    const ref = createUnusedStore();
+    const sharedObject = {
+      count: 0,
+      inc() {
+        this.count++;
+      },
+    };
+    const refs = [
+      createUnusedStore(sharedObject),
+      createUnusedStore(sharedObject),
+    ];
+    const getStores = () => refs.flatMap((ref) => ref.deref() ?? []);
     // One collection isn't guaranteed to reclaim an object.
-    for (let i = 0; i < 10 && ref.deref(); i++) {
+    for (let i = 0; i < 10 && getStores().length; i++) {
       await new Promise((resolve) => setTimeout(resolve));
       gc();
     }
-    expect(ref.deref()).toBe(undefined);
+    expect(getStores()).toEqual([]);
+    // Used here, so that it's still in memory above.
+    expect(sharedObject.count).toBe(2);
   });
 });

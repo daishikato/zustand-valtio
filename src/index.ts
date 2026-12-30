@@ -5,13 +5,13 @@ import {
   proxy,
   snapshot,
   subscribe,
-  type Snapshot,
-  type Unstable_Enhancer as Enhancer,
-  type Unstable_ProxyState as ProxyState,
+} from 'valtio/vanilla';
+import type {
+  Snapshot,
+  Unstable_Enhancer as Enhancer,
+  Unstable_ProxyState as ProxyState,
 } from 'valtio/vanilla';
 import { applyChanges, isProxyMap, isProxySet } from 'valtio/vanilla/utils';
-
-type AnyFunction = (...args: never[]) => unknown;
 
 type StoreWithProxy<T> = {
   getProxyState: () => T;
@@ -39,48 +39,48 @@ type WithProxyImpl = <T extends object>(
   initialObject: T,
 ) => StateCreator<Snapshot<T>, [], []>;
 
-const patchObjectMethods = <T extends object>(
-  proxyObject: T,
-  fn: (obj: object, key: string, fn: AnyFunction) => void,
-) => {
+const patchObjectMethods = (proxyObject: object) => {
   if (isProxyMap(proxyObject) || isProxySet(proxyObject)) {
     // Not its own methods, which have to read the snapshot they are called on.
-    (proxyObject as unknown as Set<unknown>).forEach((value) => {
+    (proxyObject as Set<unknown>).forEach((value) => {
       if (isProxyObject(value)) {
-        patchObjectMethods(value as object, fn);
+        patchObjectMethods(value as object);
       }
     });
     return;
   }
-  (Object.getOwnPropertyNames(proxyObject) as (keyof T)[]).forEach((key) => {
-    const value = proxyObject[key];
-    if (typeof value === 'function') {
-      fn(proxyObject, key as string, value as AnyFunction);
-    } else if (isProxyObject(value)) {
-      patchObjectMethods(value as object, fn);
-    }
-  });
+  Object.entries(Object.getOwnPropertyDescriptors(proxyObject)).forEach(
+    ([key, { value }]) => {
+      if (typeof value === 'function') {
+        Object.defineProperty(proxyObject, key, {
+          value: (...args: unknown[]) =>
+            batch(() => value.apply(proxyObject, args)),
+        });
+      } else if (isProxyObject(value)) {
+        patchObjectMethods(value);
+      }
+    },
+  );
 };
 
 // Valtio holds a proxy in memory while it has a listener. A store never removes
 // its own, which is the first one, so it is kept here instead.
 const storeEnhancer: Enhancer = (blocks) => {
-  let storeState: ProxyState | undefined;
-  let storeListener: () => void;
+  let hasStoreListener = false;
+  // Weak, because an object of the state can live longer than the store.
+  const storeListeners = new WeakMap<ProxyState, () => void>();
   return {
     ...blocks,
     addListener: (buildingBlocks, state, listener, keys) => {
-      if (storeState) {
+      if (hasStoreListener) {
         return blocks.addListener(buildingBlocks, state, listener, keys);
       }
-      storeState = state;
-      storeListener = listener;
+      hasStoreListener = true;
+      storeListeners.set(state, listener);
       return () => {};
     },
     visit: (buildingBlocks, state, version) => {
-      if (state === storeState) {
-        storeListener();
-      }
+      storeListeners.get(state)?.();
       return blocks.visit(buildingBlocks, state, version);
     },
   };
@@ -99,11 +99,7 @@ const withProxyImpl: WithProxyImpl = (initialObject) => (set, get, api) => {
   const proxyState = proxy(initialObject, {
     unstable_enhancers: [storeEnhancer],
   });
-  patchObjectMethods(proxyState, (obj, key, fn) => {
-    Object.defineProperty(obj, key, {
-      value: (...args: never[]) => batch(() => fn.apply(obj, args)),
-    });
-  });
+  patchObjectMethods(proxyState);
   type State = Snapshot<typeof proxyState>;
   let latestState = snapshot(proxyState);
   let updating = 0;
@@ -159,8 +155,8 @@ const withProxyImpl: WithProxyImpl = (initialObject) => (set, get, api) => {
  * Creates the state of a store from an object that you can mutate. The state is
  * a read-only snapshot of a Valtio proxy, which `getProxyState()` returns.
  *
- * The methods that the object and its nested objects have are bound to the
- * proxy, except those of a class.
+ * The methods of the object and its nested plain objects are bound to the
+ * proxy, except those of an object marked with `ref`.
  *
  * @example
  * import { create } from 'zustand';
