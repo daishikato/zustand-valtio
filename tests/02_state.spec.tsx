@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { batch, proxy, subscribe } from 'valtio/vanilla';
-import { proxyMap, subscribeKey } from 'valtio/vanilla/utils';
+import { proxyMap, proxySet, subscribeKey } from 'valtio/vanilla/utils';
 import { create, createStore, type StateCreator } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useShallow } from 'zustand/react/shallow';
@@ -24,6 +24,19 @@ describe('writes to the proxy', () => {
     store.getProxyState().nested.count++;
     expect(store.getState().nested.count).toBe(1);
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('should update the store of a proxy that has other subscribers', () => {
+    const store = createStore(withProxy({ count: 0 }));
+    const listener = vi.fn();
+    store.subscribe(listener);
+    const callback = vi.fn();
+    const unsubscribe = subscribe(store.getProxyState(), callback);
+    store.getProxyState().count++;
+    unsubscribe();
+    store.getProxyState().count++;
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(callback).toHaveBeenCalledTimes(1);
   });
 
   it('should update the store once for a method', () => {
@@ -97,6 +110,26 @@ describe('writes to the proxy', () => {
     const key = Object.freeze({ method() {} });
     const store = createStore(withProxy({ map: proxyMap([[key, 1]]) }));
     expect(store.getState().map.get(key)).toBe(1);
+  });
+
+  it('should bind the methods of the objects in a collection', () => {
+    const createItem = () => ({
+      count: 0,
+      inc() {
+        this.count++;
+      },
+    });
+    const store = createStore(
+      withProxy({
+        map: proxyMap([['a', createItem()]]),
+        set: proxySet([createItem()]),
+      }),
+    );
+    const { map, set } = store.getState();
+    map.get('a')!.inc();
+    set.forEach((item) => item.inc());
+    expect(store.getState().map.get('a')!.count).toBe(1);
+    expect([...store.getState().set][0]!.count).toBe(1);
   });
 });
 
@@ -172,6 +205,40 @@ describe('setState', () => {
     expect(store.getState().double).toBe(4);
     store.getProxyState().count = 3;
     expect(store.getState().double).toBe(6);
+  });
+
+  it('should not set or remove a property that has a getter', () => {
+    const store = createStore(
+      withProxy({
+        count: 1,
+        get double(): number {
+          return this.count * 2;
+        },
+        set double(value) {
+          this.count = value / 2;
+        },
+      }),
+    );
+    store.setState({ double: 10 });
+    expect(store.getState()).toEqual({ count: 1, double: 2 });
+    expect(store.getProxyState()).toEqual({ count: 1, double: 2 });
+    store.setState({ count: 2 } as { count: number; double: number }, true);
+    expect(store.getState()).toEqual({ count: 2, double: 4 });
+    expect(store.getProxyState()).toEqual({ count: 2, double: 4 });
+  });
+
+  it('should change nothing for a state that the proxy cannot take', () => {
+    const store = createStore(
+      withProxy({ count: 0, map: proxyMap([['a', 1]]) }),
+    );
+    store.getProxyState().count++;
+    store.getProxyState().map.set('b', 2);
+    const state = store.getState();
+    expect(() => store.setState(store.getInitialState(), true)).toThrow(
+      'cannot apply a snapshot of a proxyMap',
+    );
+    expect(store.getState()).toBe(state);
+    expect(store.getProxyState().count).toBe(1);
   });
 
   it('should delete the keys that a replaced state lacks', () => {
@@ -318,6 +385,45 @@ describe('while the proxy is ahead of the store', () => {
   });
 });
 
+describe('persist.rehydrate', () => {
+  const createPersistedStore = () =>
+    createStore(
+      persist(withProxy({ a: 0, b: 0 }), {
+        name: 'store',
+        storage: {
+          getItem: () => ({ state: { b: 1 } }),
+          setItem: () => {},
+          removeItem: () => {},
+        },
+        partialize: ({ b }) => ({ b }),
+        skipHydration: true,
+      }),
+    );
+
+  it('should keep the writes that the store does not have yet', () => {
+    const store = createPersistedStore();
+    batch(() => {
+      store.getProxyState().a = 1;
+      store.persist.rehydrate();
+    });
+    expect(store.getState()).toEqual({ a: 1, b: 1 });
+    expect(store.getProxyState()).toEqual({ a: 1, b: 1 });
+  });
+
+  it('should write to the proxy after a listener throws', () => {
+    const store = createPersistedStore();
+    const unsubscribe = store.subscribe(() => {
+      throw new Error('failed');
+    });
+    expect(() => batch(() => store.getProxyState().a++)).toThrow(
+      'subscribe callback failed',
+    );
+    unsubscribe();
+    store.persist.rehydrate();
+    expect(store.getProxyState()).toEqual({ a: 1, b: 1 });
+  });
+});
+
 describe('setState in and after a listener', () => {
   it('should write to the proxy in a listener', () => {
     const store = createStore(withProxy({ a: 0, b: 0 }));
@@ -376,16 +482,17 @@ describe('middleware', () => {
     });
     const proxyState = proxy(initialObject);
     proxyState.count++;
-    expect(store.getState()).toMatchObject({ count: 1, double: 2 });
+    expect(store.getState()).toEqual({ count: 1, double: 2, version });
     expect(proxyState).toEqual({ count: 1, double: 2 });
   });
 });
 
-describe('proxyMap', () => {
+describe('proxyMap and proxySet', () => {
   it('should be read from the state', () => {
     const store = createStore(
       withProxy({
         map: proxyMap([['a', { count: 0 }]]),
+        set: proxySet([1]),
         get count(): number | undefined {
           return this.map.get('a')?.count;
         },
@@ -393,10 +500,24 @@ describe('proxyMap', () => {
     );
     const prevState = store.getState();
     store.getProxyState().map.get('a')!.count++;
+    store.getProxyState().set.add(2);
     expect(prevState.map.get('a')).toEqual({ count: 0 });
+    expect(prevState.set.has(2)).toBe(false);
     expect(prevState.count).toBe(0);
     expect(store.getState().map.get('a')).toEqual({ count: 1 });
+    expect(store.getState().set.has(2)).toBe(true);
     expect(store.getState().count).toBe(1);
+  });
+
+  it('should be read-only in the state', () => {
+    const store = createStore(
+      withProxy({ map: proxyMap([['a', 1]]), set: proxySet([1]) }),
+    );
+    const { map, set } = store.getState();
+    // @ts-expect-error a snapshot has no methods that write
+    expect(() => map.set('a', 2)).toThrow('mutations on a snapshot');
+    // @ts-expect-error a snapshot has no methods that write
+    expect(() => set.add(2)).toThrow('mutations on a snapshot');
   });
 });
 

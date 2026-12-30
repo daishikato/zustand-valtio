@@ -93,7 +93,7 @@ const Remaining = () => {
 
 - `useShallow` compares only the items, so it doesn't help if the getter creates those too, as `map` can. Then select `todos`, and compute the result in the component with `useMemo`.
 - A getter should read the state through `this`, and not call a method of the state. A method works on the proxy, so the getter would get the current state even for an old one.
-- Don't use `setState` for a property that has a getter, even if it has a setter too, since it doesn't reach the proxy. Write to `getProxyState()` instead.
+- `setState` neither changes nor removes a property that has a getter, even if it has a setter too. Write to `getProxyState()` instead.
 
 ### Objects from the state
 
@@ -117,7 +117,13 @@ const useTodoState = create(
 );
 ```
 
-`setState` copies such objects itself, but not a `proxyMap` or a `proxySet`. As it makes a copy, two stores that keep setting each other's object if it isn't the same one never stop. Compare the contents instead.
+`setState` copies such objects itself. As a copy is never the same object, two stores that keep setting each other's object if it isn't the same one never stop. Compare the contents instead.
+
+`setState` can't restore an earlier `proxyMap` or `proxySet`, and throws an error. So if one has changed, `setState(getInitialState(), true)` throws too. Reset it in a method, for example with `clear()`.
+
+### One object for each store
+
+If you create a store per request or per component, create its object there too. Stores of the same object, or of an object that already has a proxy, share their state, and Valtio keeps them in memory.
 
 ## But, why?
 
